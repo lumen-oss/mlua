@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::state::{ExtraData, RawLua};
-use crate::util::{self, get_internal_metatable, WrappedFailure};
+use crate::util::{self, get_internal_metatable, mlua_lua_error, WrappedFailure};
 
 struct StateGuard<'a>(&'a RawLua, *mut ffi::lua_State);
 
@@ -24,12 +24,13 @@ impl Drop for StateGuard<'_> {
 
 // An optimized version of `callback_error` that does not allocate `WrappedFailure` userdata
 // and instead reuses unused values from previous calls (or allocates new).
-pub(crate) unsafe fn callback_error_ext<F, R>(
+#[inline(never)]
+unsafe fn callback_error_ext_inner<F, R>(
     state: *mut ffi::lua_State,
     mut extra: *mut ExtraData,
     wrap_error: bool,
     f: F,
-) -> R
+) -> std::result::Result<R, ()>
 where
     F: FnOnce(*mut ExtraData, c_int) -> Result<R>,
 {
@@ -110,7 +111,7 @@ where
         Ok(Ok(r)) => {
             // Return unused `WrappedFailure` to the pool
             prealloc_failure.release(state, extra);
-            r
+            Ok(r)
         }
         Ok(Err(err)) => {
             let wrapped_error = prealloc_failure.r#use(state, extra);
@@ -119,7 +120,7 @@ where
                 ptr::write(wrapped_error, WrappedFailure::Error(err));
                 get_internal_metatable::<WrappedFailure>(state);
                 ffi::lua_setmetatable(state, -2);
-                ffi::lua_error(state)
+                return Err(());
             }
 
             // Build `CallbackError` with traceback
@@ -139,14 +140,30 @@ where
             get_internal_metatable::<WrappedFailure>(state);
             ffi::lua_setmetatable(state, -2);
 
-            ffi::lua_error(state)
+            Err(())
         }
         Err(p) => {
             let wrapped_panic = prealloc_failure.r#use(state, extra);
             ptr::write(wrapped_panic, WrappedFailure::Panic(Some(p)));
             get_internal_metatable::<WrappedFailure>(state);
             ffi::lua_setmetatable(state, -2);
-            ffi::lua_error(state)
+            Err(())
         }
+    }
+}
+
+#[inline(never)]
+pub(crate) unsafe fn callback_error_ext<F, R>(
+    state: *mut ffi::lua_State,
+    extra: *mut ExtraData,
+    wrap_error: bool,
+    f: F,
+) -> R
+where
+    F: FnOnce(*mut ExtraData, c_int) -> Result<R>,
+{
+    match callback_error_ext_inner(state, extra, wrap_error, f) {
+        Ok(r) => r,
+        Err(()) => mlua_lua_error(state),
     }
 }

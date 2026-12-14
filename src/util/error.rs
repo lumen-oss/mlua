@@ -9,8 +9,9 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 use crate::memory::MemoryState;
 use crate::util::{
-    check_stack, get_internal_userdata, init_internal_metatable, push_internal_userdata, push_string,
-    push_table, rawset_field, to_string, TypeKey, DESTRUCTED_USERDATA_METATABLE,
+    check_stack, get_internal_userdata, init_internal_metatable, mlua_lua_error,
+    push_internal_userdata, push_string, push_table, rawset_field, to_string, TypeKey,
+    DESTRUCTED_USERDATA_METATABLE,
 };
 
 static WRAPPED_FAILURE_TYPE_KEY: u8 = 0;
@@ -46,7 +47,8 @@ impl WrappedFailure {
 // This function uses some of the bottom of the stack for error handling, the given callback will be
 // given the number of arguments available as an argument, and should return the number of returns
 // as normal, but cannot assume that the arguments available start at 0.
-unsafe fn callback_error<F, R>(state: *mut ffi::lua_State, f: F) -> R
+#[inline(never)]
+unsafe fn callback_error_inner<F, R>(state: *mut ffi::lua_State, f: F) -> std::result::Result<R, ()>
 where
     F: FnOnce(c_int) -> Result<R>,
 {
@@ -68,7 +70,7 @@ where
     match catch_unwind(AssertUnwindSafe(|| f(nargs))) {
         Ok(Ok(r)) => {
             ffi::lua_remove(state, 1);
-            r
+            Ok(r)
         }
         Ok(Err(err)) => {
             ffi::lua_settop(state, 1);
@@ -85,13 +87,24 @@ where
             let cause = Arc::new(err);
             let wrapped_error = WrappedFailure::Error(Error::CallbackError { traceback, cause });
             ptr::write(ud, wrapped_error);
-            ffi::lua_error(state)
+            Err(())
         }
         Err(p) => {
             ffi::lua_settop(state, 1);
             ptr::write(ud, WrappedFailure::Panic(Some(p)));
-            ffi::lua_error(state)
+            Err(())
         }
+    }
+}
+
+#[inline(never)]
+unsafe fn callback_error<F, R>(state: *mut ffi::lua_State, f: F) -> R
+where
+    F: FnOnce(c_int) -> Result<R>,
+{
+    match callback_error_inner(state, f) {
+        Ok(r) => r,
+        Err(()) => mlua_lua_error(state),
     }
 }
 

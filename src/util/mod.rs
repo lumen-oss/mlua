@@ -21,6 +21,10 @@ pub(crate) use userdata::{
 #[cfg(not(feature = "luau"))]
 pub(crate) use userdata::push_uninit_userdata;
 
+extern "C" {
+    pub(crate) fn mlua_lua_error(state: *mut crate::ffi::lua_State) -> !;
+}
+
 // Checks that Lua has enough free stack space for future stack operations. On failure, this will
 // panic with an internal error message.
 #[inline]

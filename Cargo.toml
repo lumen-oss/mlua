@@ -124,3 +124,6 @@ required-features = ["serde"]
 [[example]]
 name = "userdata"
 required-features = ["macros"]
+
+[build-dependencies]
+cc = "1.0"
